@@ -1,0 +1,236 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'AWS File Comparison Tool - Simplified Template'
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: 'file-comparison-tool'
+    Description: 'Name of the project for resource naming'
+  
+  NotificationEmail:
+    Type: String
+    Description: 'Email address to receive comparison reports'
+    AllowedPattern: '^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$'
+  
+  S3BucketName:
+    Type: String
+    Description: 'S3 bucket name for storing files and reports'
+    AllowedPattern: '^[a-z0-9][a-z0-9-]*[a-z0-9]$'
+    ConstraintDescription: 'Bucket name must be lowercase and valid S3 bucket name'
+
+Resources:
+  # Note: S3 Bucket is created manually by the deployment script
+  # This allows us to avoid circular dependency issues
+
+  # IAM Role for Glue Job
+  GlueJobRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${ProjectName}-glue-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: glue.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSGlueServiceRole
+      Policies:
+        - PolicyName: S3AccessPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:DeleteObject
+                Resource:
+                  - !Sub 'arn:aws:s3:::${S3BucketName}/*'
+              - Effect: Allow
+                Action:
+                  - s3:ListBucket
+                Resource: !Sub 'arn:aws:s3:::${S3BucketName}'
+        - PolicyName: SESAccessPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - ses:SendEmail
+                  - ses:SendRawEmail
+                Resource: '*'
+
+  # SNS Topic for notifications
+  NotificationTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub '${ProjectName}-notifications'
+      DisplayName: 'File Comparison Notifications'
+
+  # SNS Topic Subscription
+  NotificationSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref NotificationTopic
+      Protocol: email
+      Endpoint: !Ref NotificationEmail
+
+  # IAM Role for Lambda
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: S3AccessPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:ListBucket
+                Resource:
+                  - !Sub 'arn:aws:s3:::${S3BucketName}/*'
+                  - !Sub 'arn:aws:s3:::${S3BucketName}'
+        - PolicyName: SNSPublishPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - sns:Publish
+                Resource: !Ref NotificationTopic
+
+  # Lambda function for processing S3 events
+  FileComparisonLambda:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub '${ProjectName}-lambda'
+      Runtime: python3.9
+      Handler: lambda_function.lambda_handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 300
+      Code:
+        ZipFile: |
+          import json
+          import boto3
+          import os
+          from datetime import datetime
+          
+          def lambda_handler(event, context):
+              print(f"Received event: {json.dumps(event)}")
+              
+              s3_client = boto3.client('s3')
+              bucket = os.environ.get('S3_BUCKET')
+              
+              try:
+                  # List files in input directory
+                  response = s3_client.list_objects_v2(
+                      Bucket=bucket,
+                      Prefix='input/',
+                      Delimiter='/'
+                  )
+                  
+                  files = []
+                  if 'Contents' in response:
+                      for obj in response['Contents']:
+                          key = obj['Key']
+                          if not key.endswith('/'):
+                              files.append(key)
+                  
+                  if len(files) >= 2:
+                      print(f"Found {len(files)} files ready for comparison")
+                      return {
+                          'statusCode': 200,
+                          'body': json.dumps({
+                              'message': f'Found {len(files)} files ready for comparison',
+                              'files': files[:3]  # Limit to 3 files
+                          })
+                      }
+                  else:
+                      print(f"Not enough files for comparison. Found: {len(files)}")
+                      return {
+                          'statusCode': 200,
+                          'body': json.dumps({
+                              'message': f'Waiting for more files. Found {len(files)} files'
+                          })
+                      }
+                      
+              except Exception as e:
+                  print(f"Error processing event: {str(e)}")
+                  return {
+                      'statusCode': 500,
+                      'body': json.dumps({'error': str(e)})
+                  }
+      Environment:
+        Variables:
+          S3_BUCKET: !Ref S3BucketName
+          SNS_TOPIC_ARN: !Ref NotificationTopic
+
+  # Glue Job
+  GlueJob:
+    Type: AWS::Glue::Job
+    Properties:
+      Name: !Sub '${ProjectName}-glue-job'
+      Role: !GetAtt GlueJobRole.Arn
+      Command:
+        Name: glueetl
+        ScriptLocation: !Sub 's3://${S3BucketName}/scripts/glue_job.py'
+        PythonVersion: '3'
+      DefaultArguments:
+        '--job-language': 'python'
+        '--job-bookmark-option': 'job-bookmark-disable'
+        '--enable-metrics': 'true'
+      MaxCapacity: 2
+      Timeout: 60
+      GlueVersion: '5.0'
+
+  # CloudWatch Log Group for Lambda
+  LambdaLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${FileComparisonLambda}'
+      RetentionInDays: 14
+
+  # CloudWatch Log Group for Glue Job
+  GlueLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws-glue/jobs/${GlueJob}'
+      RetentionInDays: 14
+
+Outputs:
+  S3BucketName:
+    Description: 'Name of the S3 bucket for file storage'
+    Value: !Ref S3BucketName
+    Export:
+      Name: !Sub '${AWS::StackName}-S3Bucket'
+
+  GlueJobName:
+    Description: 'Name of the Glue job'
+    Value: !Ref GlueJob
+    Export:
+      Name: !Sub '${AWS::StackName}-GlueJob'
+
+  NotificationTopicArn:
+    Description: 'ARN of the SNS topic for notifications'
+    Value: !Ref NotificationTopic
+    Export:
+      Name: !Sub '${AWS::StackName}-NotificationTopic'
+
+  LambdaFunctionName:
+    Description: 'Name of the Lambda function'
+    Value: !Ref FileComparisonLambda
+    Export:
+      Name: !Sub '${AWS::StackName}-LambdaFunction'

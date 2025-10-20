@@ -1,0 +1,66 @@
+{
+  "fileComparison": {
+    "supportedExtensions": [".txt", ".csv", ".json", ".xml", ".log"],
+    "maxFileSize": "100MB",
+    "archiveRetentionDays": 90,
+    "zipRetentionDays": 30,
+    "autoArchive": true,
+    "createZipFiles": true
+  },
+  "notifications": {
+    "emailEnabled": true,
+    "snsEnabled": true,
+    "sendJobStartNotification": true,
+    "sendJobCompleteNotification": true,
+    "sendErrorNotification": true
+  },
+  "monitoring": {
+    "checkInterval": "1 minute",
+    "autoTrigger": true,
+    "maxConcurrentJobs": 1,
+    "timeoutMinutes": 60
+  },
+  "storage": {
+    "inputFolder": "input/",
+    "archiveFolder": "archive/",
+    "outputFolder": "output/",
+    "reportsFolder": "reports/",
+    "archivesFolder": "archives/",
+    "logsFolder": "logs/",
+    "configFolder": "config/",
+    "scriptsFolder": "scripts/",
+    "sparkLogsFolder": "spark-logs/"
+  },
+  "lifecycle": {
+    "archiveExpirationDays": 90,
+    "reportsExpirationDays": 180,
+    "logsExpirationDays": 30,
+    "outputExpirationDays": 90,
+    "configExpirationDays": 365
+  },
+  "comparison": {
+    "textComparison": {
+      "enabled": true,
+      "lineByLine": true,
+      "hashComparison": true
+    },
+    "csvComparison": {
+      "enabled": true,
+      "rowByRow": true,
+      "columnAnalysis": true
+    },
+    "jsonComparison": {
+      "enabled": true,
+      "structureComparison": true,
+      "valueComparison": true
+    }
+  },
+  "email": {
+    "fromAddress": "manan.patel.1082@gmail.com",
+    "subjectPrefix": "File Comparison Report",
+    "includeReport": true,
+    "includeArchiveInfo": true,
+    "enabled": true,
+    "requireVerification": true
+  }
+}
